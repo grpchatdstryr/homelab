@@ -1,0 +1,11 @@
+# Lets every app use the small chart in charts/app.
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: HelmChart
+metadata:
+  name: app
+  namespace: flux-system
+spec:
+  interval: 1h
+  chart: ./charts/app
+  reconcileStrategy: ChartVersion
+  sourceRef: { kind: GitRepository, name: flux-system }

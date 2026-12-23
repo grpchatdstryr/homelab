@@ -1,0 +1,57 @@
+# The three layers Flux installs, in order. Each one waits for the one before it.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: core
+  namespace: flux-system
+spec:
+  interval: 1h
+  retryInterval: 1m
+  timeout: 10m
+  path: ./platform/core
+  prune: true
+  wait: true
+  sourceRef: { kind: GitRepository, name: flux-system }
+  postBuild:
+    substituteFrom:
+      - { kind: ConfigMap, name: settings }
+      - { kind: ConfigMap, name: source }
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: gateway
+  namespace: flux-system
+spec:
+  dependsOn:
+    - name: core
+  interval: 1h
+  retryInterval: 1m
+  timeout: 5m
+  path: ./platform/gateway
+  prune: true
+  sourceRef: { kind: GitRepository, name: flux-system }
+  postBuild:
+    substituteFrom:
+      - { kind: ConfigMap, name: settings }
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: apps
+  namespace: flux-system
+spec:
+  dependsOn:
+    - name: core
+  interval: 1h
+  retryInterval: 1m
+  timeout: 5m
+  path: ./clusters/server/apps
+  prune: true
+  sourceRef: { kind: GitRepository, name: flux-system }
+  decryption:
+    provider: sops
+    secretRef: { name: sops-age }
+  postBuild:
+    substituteFrom:
+      - { kind: ConfigMap, name: settings }

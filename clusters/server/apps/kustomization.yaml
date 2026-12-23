@@ -1,0 +1,24 @@
+# The on/off switch for your apps.
+#   on:  remove the "#" in front of an app, commit, push
+#   off: put the "#" back. The app stops, its data stays on the server
+#
+# Moving from homelab-v3? Switch them on one at a time, in this order. See docs/move-from-docker.md
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+components:
+  - ../../../apps/defaults
+resources:
+  - ../secrets
+  - ../../../apps/homepage
+  - ../../../apps/monitoring       # Grafana and Prometheus
+  # - ../../../apps/uptime-kuma
+  # - ../../../apps/ntfy
+  # - ../../../apps/jellyfin
+  # - ../../../apps/n8n
+  # - ../../../apps/home-assistant
+  # - ../../../apps/opencloud
+  # - ../../../apps/obsidian       # needs an Obsidian Sync subscription
+  # - ../../../apps/immich
+  # - ../../../apps/gitlab         # heavy: 4 to 6 GB of memory
+  # - ../../../apps/portainer      # optional: Flux and Homepage already show what is running
+  # - ../../../apps/adguard        # last: read docs/adguard.md first

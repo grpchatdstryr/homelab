@@ -1,0 +1,121 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Looks for new versions and opens one pull request per app. Nothing changes until you merge.",
+  "extends": [
+    "config:recommended",
+    ":disableRateLimiting"
+  ],
+  "timezone": "America/New_York",
+  "schedule": [
+    "before 9am on saturday"
+  ],
+  "minimumReleaseAge": "3 days",
+  "labels": [
+    "update"
+  ],
+  "separateMajorMinor": true,
+  "flux": {
+    "managerFilePatterns": [
+      "/^(apps|platform)/.+\\.ya?ml$/"
+    ]
+  },
+  "kubernetes": {
+    "managerFilePatterns": [
+      "/^platform/.+\\.ya?ml$/"
+    ]
+  },
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Versions at the top of the homelab script",
+      "managerFilePatterns": [
+        "/^homelab$/"
+      ],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\n\\w+=\"(?<currentValue>[^\"]+)\""
+      ]
+    },
+    {
+      "customType": "regex",
+      "description": "Flux itself",
+      "managerFilePatterns": [
+        "/^platform/core/flux\\.yaml$/"
+      ],
+      "matchStrings": [
+        "distribution:\\n\\s+version: (?<currentValue>\\S+)"
+      ],
+      "depNameTemplate": "fluxcd/flux2",
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^v(?<version>.+)$"
+    },
+    {
+      "customType": "regex",
+      "description": "The Flux operator",
+      "managerFilePatterns": [
+        "/^platform/core/flux\\.yaml$/"
+      ],
+      "matchStrings": [
+        "chart: oci://(?<depName>\\S+)\\n\\s+version: (?<currentValue>\\S+)"
+      ],
+      "datasourceTemplate": "docker"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "The tools of the backup job",
+      "matchPackageNames": [
+        "restic/restic",
+        "rancher/kubectl"
+      ],
+      "groupName": "backup tools"
+    },
+    {
+      "description": "Immich's server and machine learning must have the same version",
+      "matchPackageNames": [
+        "ghcr.io/immich-app/immich-*"
+      ],
+      "groupName": "immich"
+    },
+    {
+      "description": "n8n also publishes test versions. Its latest tag marks the finished one",
+      "matchPackageNames": [
+        "n8nio/n8n"
+      ],
+      "followTag": "latest"
+    },
+    {
+      "description": "A new PostgreSQL needs its data converted by hand, so do not offer it",
+      "matchPackageNames": [
+        "ghcr.io/immich-app/postgres"
+      ],
+      "enabled": false
+    },
+    {
+      "description": "GitLab may not skip versions, so offer each step on its own",
+      "matchPackageNames": [
+        "gitlab/gitlab-ce"
+      ],
+      "versioning": "regex:^(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)-ce\\.(?<build>\\d+)$",
+      "separateMultipleMinor": true,
+      "separateMultipleMajor": true
+    },
+    {
+      "description": "Kubernetes: one minor version at a time",
+      "matchPackageNames": [
+        "k3s-io/k3s"
+      ],
+      "versioning": "regex:^v(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)(?<compatibility>\\+k3s)(?<build>\\d+)$",
+      "separateMultipleMinor": true
+    },
+    {
+      "description": "Want small fixes to merge themselves once the checks pass? Set automerge to true and list the apps you trust with it. Leave out Immich, GitLab and anything else with a database.",
+      "matchUpdateTypes": [
+        "patch"
+      ],
+      "matchPackageNames": [
+        "ghcr.io/gethomepage/homepage"
+      ],
+      "automerge": false
+    }
+  ]
+}

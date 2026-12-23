@@ -1,0 +1,9 @@
+# A light set of apps for the practice cluster. Try others with: ./homelab try <app>
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+components:
+  - ../../../apps/defaults
+resources:
+  - ../../../apps/homepage
+  - ../../../apps/uptime-kuma
+  - ../../../apps/ntfy

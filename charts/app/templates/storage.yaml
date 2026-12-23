@@ -1,0 +1,44 @@
+# A PersistentVolumeClaim asks the cluster for a folder that outlives the pod.
+{{- range $name, $s := .Values.storage }}
+{{- $full := printf "%s-%s" $.Release.Name $name }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $full }}
+  labels:
+    {{- include "app.labels" $ | nindent 4 }}
+    {{- if and (not $s.hostPath) (ne (toString $s.backup) "false") }}
+    homelab/backup: "true"
+    {{- end }}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: {{ $s.size | default "1Gi" }}
+  {{- if $s.hostPath }}
+  storageClassName: ""
+  volumeName: {{ $.Release.Namespace }}-{{ $full }}
+---
+# This folder already exists on the server. Kubernetes only points at it and never deletes it.
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: {{ $.Release.Namespace }}-{{ $full }}
+  labels: {{- include "app.labels" $ | nindent 4 }}
+spec:
+  accessModes: [ReadWriteOnce]
+  capacity:
+    storage: {{ $s.size | default "1Gi" }}
+  storageClassName: ""
+  persistentVolumeReclaimPolicy: Retain
+  claimRef:
+    namespace: {{ $.Release.Namespace }}
+    name: {{ $full }}
+  hostPath:
+    path: {{ $s.hostPath }}
+    type: DirectoryOrCreate
+  {{- else }}
+  storageClassName: homelab
+  {{- end }}
+{{- end }}

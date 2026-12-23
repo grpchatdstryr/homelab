@@ -1,0 +1,91 @@
+# Prometheus collects numbers, Grafana draws them, Alertmanager sends alerts to ntfy.
+# It has its own chart, so it also shows
+# how to use any other Helm chart: point at the chart, set values, add the label "chart: own".
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: OCIRepository
+metadata:
+  name: kube-prometheus-stack
+  namespace: apps
+spec:
+  interval: 24h
+  url: oci://ghcr.io/prometheus-community/charts/kube-prometheus-stack
+  ref:
+    tag: 96.9.4
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: monitoring
+  namespace: apps
+  labels: { chart: own }
+spec:
+  releaseName: monitoring
+  targetNamespace: monitoring
+  chartRef: { kind: OCIRepository, name: kube-prometheus-stack }
+  timeout: 10m
+  install: { crds: CreateReplace }
+  upgrade: { crds: CreateReplace }
+  values:
+    fullnameOverride: monitoring
+    # k3s runs these inside one program, so there is nothing separate to watch.
+    kubeControllerManager: { enabled: false }
+    kubeScheduler: { enabled: false }
+    kubeProxy: { enabled: false }
+    kubeEtcd: { enabled: false }
+    # An extra check on hand-written alert rules. Not worth its two extra jobs per update here.
+    prometheusOperator:
+      admissionWebhooks: { enabled: false }
+      tls: { enabled: false }
+    prometheus:
+      prometheusSpec:
+        retention: 30d
+        retentionSize: 18GB
+        resources: { requests: { memory: 600Mi } }
+        # Pick up monitors from every namespace, not only this one.
+        serviceMonitorSelectorNilUsesHelmValues: false
+        podMonitorSelectorNilUsesHelmValues: false
+        ruleSelectorNilUsesHelmValues: false
+        storageSpec:
+          volumeClaimTemplate:
+            spec:
+              storageClassName: homelab
+              accessModes: [ReadWriteOnce]
+              resources: { requests: { storage: 20Gi } }
+    alertmanager:
+      config:
+        route:
+          receiver: ntfy
+          group_by: [alertname]
+          routes:
+            - { receiver: nobody, matchers: ['alertname =~ "Watchdog|InfoInhibitor"'] }
+        receivers:
+          - name: nobody
+          - name: ntfy
+            webhook_configs:
+              - url: http://ntfy.apps/homelab-alerts?template=alertmanager
+    grafana:
+      admin:
+        existingSecret: grafana
+        userKey: admin-user
+        passwordKey: admin-password
+      defaultDashboardsTimezone: ${TZ}
+      grafana.ini:
+        server: { root_url: "https://grafana.${DOMAIN}" }
+      persistence:
+        enabled: true
+        storageClassName: homelab
+        size: 5Gi
+        extraPvcLabels: { homelab/backup: "true", homelab/app: monitoring-grafana }
+      podLabels: { homelab/app: monitoring-grafana }
+      route:
+        main:
+          enabled: true
+          hostnames: ["grafana.${DOMAIN}"]
+          parentRefs:
+            - { name: homelab, namespace: gateway, sectionName: https }
+          annotations:
+            gethomepage.dev/enabled: "true"
+            gethomepage.dev/name: Grafana
+            gethomepage.dev/group: Cluster
+            gethomepage.dev/icon: grafana.png
+            gethomepage.dev/pod-selector: homelab/app=monitoring-grafana

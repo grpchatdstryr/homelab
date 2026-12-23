@@ -1,0 +1,48 @@
+# Runs on every pull request, also the ones Renovate opens.
+name: check
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  files:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Get kubeconform
+        run: |
+          curl -fsSL https://github.com/yannh/kubeconform/releases/download/v0.8.0/kubeconform-linux-amd64.tar.gz -o /tmp/kc.tgz
+          sudo tar -xzf /tmp/kc.tgz -C /usr/local/bin kubeconform
+      - run: ./homelab check
+
+  # Starts a real cluster from this branch, and starts every app that the pull request changes.
+  # A version that does not start is caught here, before you merge.
+  try-it:
+    runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 0 }
+      - name: Start a practice cluster
+        env:
+          REPO_URL: https://github.com/${{ github.repository }}
+          REPO_BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: ./homelab practice up
+      - name: Start the apps that changed
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || 'HEAD~1' }}
+        run: |
+          for app in $(git diff --name-only "$BASE"...HEAD -- apps | cut -d/ -f2 | sort -u); do
+            [ -f "apps/$app/app.yaml" ] || continue
+            case "$app" in
+              obsidian) echo "skipping $app: it needs a real login"; continue ;;
+            esac
+            ./homelab try "$app"
+          done
+      - name: Show what went wrong
+        if: failure()
+        run: |
+          kubectl get pods -A
+          kubectl -n apps describe pods | tail -80

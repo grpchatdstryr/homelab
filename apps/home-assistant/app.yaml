@@ -1,0 +1,24 @@
+# Smart home.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: home-assistant
+  namespace: apps
+spec:
+  timeout: 15m
+  values:
+    image: ghcr.io/home-assistant/home-assistant:2026.12.3
+    port: 8123
+    host: homeassistant
+    memory: 512Mi
+    startSeconds: 600
+    # Home Assistant answers "400 Bad Request" unless it trusts the front door.
+    # 10.42.0.0/16 is where k3s puts its pods.
+    init: |
+      cd /config
+      if ! grep -qs '^http:' configuration.yaml; then
+        [ -f configuration.yaml ] || printf 'default_config:\n' > configuration.yaml
+        printf '\nhttp:\n  use_x_forwarded_for: true\n  trusted_proxies:\n    - 10.42.0.0/16\n' >> configuration.yaml
+      fi
+    storage:
+      config: { path: /config, size: 10Gi }

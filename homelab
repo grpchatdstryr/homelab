@@ -1,0 +1,421 @@
+#!/usr/bin/env bash
+# One small tool for the whole homelab. Run it without arguments to see what it can do.
+# Works with the old bash 3.2 that macOS ships.
+set -euo pipefail
+cd "$(dirname "$0")"
+
+# Pinned versions. Renovate opens a pull request when a newer one is out.
+# renovate: datasource=github-releases depName=k3s-io/k3s
+K3S_VERSION="v1.37.4+k3s1"
+# renovate: datasource=github-releases depName=k3d-io/k3d
+K3D_VERSION="v5.9.0"
+# renovate: datasource=github-releases depName=getsops/sops
+SOPS_VERSION="v3.13.3"
+
+KEY_FILE="${HOMELAB_KEY:-$HOME/.config/homelab/age.key}"   # opens your secrets. Never in git
+BIN="$PWD/.bin"                                            # tools this script downloads
+export PATH="$BIN:$PATH"
+
+usage() {
+  cat <<'TEXT'
+usage: ./homelab <command>
+
+Practice on a laptop (needs Docker)
+  practice up            start a throwaway cluster with a few apps
+  practice down          delete it, with everything in it
+  try APP                start any app from this repo in the practice cluster
+
+Run a server
+  init                   make your key and passwords, and encrypt them into git
+  up                     install or update Kubernetes on this server, then connect it to git
+
+Every day
+  status                 what is running, and did the last change work
+  sync                   apply the newest commit now instead of within a minute
+  retry APP              try an update again after it was rolled back
+  new NAME IMAGE PORT [FOLDER]    add an app; FOLDER is where it keeps its data
+  secret NAME            change an app's secrets
+  password NAME          show an app's generated secrets
+
+Data
+  backup [APP]           back up one app now, or all of them
+  backups [APP]          list the backups
+  restore APP [ID]       put an app's data back from a backup (default: the newest)
+  import APP FOLDER FROM copy data from Docker into an app, for example:
+                         ./homelab import uptime-kuma data homelab_uptime-kuma-data
+
+  check                  look for mistakes before you commit
+TEXT
+}
+
+say()  { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
+die()  { printf '\033[1;31mstop:\033[0m %s\n' "$*" >&2; exit 1; }
+need() { command -v "$1" >/dev/null 2>&1 || die "$1 is missing. $2"; }
+
+# --- finding the cluster ------------------------------------------------------
+
+# Uses your kubectl, or the one inside the practice cluster or k3s when you have none.
+k() {
+  if [ -n "${PRACTICE:-}" ]; then
+    if command -v kubectl >/dev/null 2>&1; then kubectl --context k3d-homelab "$@"
+    else docker exec -i k3d-homelab-server-0 kubectl "$@"; fi
+  elif [ -n "${KUBECONFIG:-}" ] && command -v kubectl >/dev/null 2>&1; then kubectl "$@"
+  elif [ -e /etc/rancher/k3s/k3s.yaml ]; then as_root k3s kubectl "$@"
+  else kubectl "$@"; fi
+}
+as_root() { if [ "$(id -u)" = 0 ]; then "$@"; else sudo "$@"; fi; }
+
+# With no k3s on this machine, commands go to the practice cluster if it is running.
+pick_cluster() {
+  if [ -z "${KUBECONFIG:-}" ] && [ ! -e /etc/rancher/k3s/k3s.yaml ] &&
+     docker inspect k3d-homelab-server-0 >/dev/null 2>&1; then PRACTICE=1; fi
+}
+
+setting() { sed -n "s/^  $2: *\"\{0,1\}\([^\"#]*[^\"# ]\).*/\1/p" "clusters/$1/settings.yaml"; }
+
+# --- downloading tools --------------------------------------------------------
+
+sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
+
+platform() {
+  OS=$(uname -s | tr '[:upper:]' '[:lower:]')
+  case "$(uname -m)" in x86_64|amd64) ARCH=amd64 ;; arm64|aarch64) ARCH=arm64 ;; *) die "unsupported computer: $(uname -m)" ;; esac
+}
+
+# fetch NAME URL CHECKSUM_URL FILE_IN_CHECKSUM_LIST
+fetch() {
+  say "downloading $1"
+  curl -fsSL -o "$BIN/$1.part" "$2" || die "could not download $2"
+  want=$(curl -fsSL "$3" | awk -v f="$4" '{ n=$2; sub(/^\*/, "", n); sub(/^.*\//, "", n); if (n == f) print $1 }' | head -1)
+  [ -n "$want" ] || die "no checksum found for $4"
+  [ "$(sha256 "$BIN/$1.part")" = "$want" ] || die "$1 does not match its checksum"
+  chmod +x "$BIN/$1.part"; mv "$BIN/$1.part" "$BIN/$1"
+}
+
+get_secret_tools() {
+  platform; mkdir -p "$BIN"
+  if ! command -v sops >/dev/null 2>&1; then
+    base="https://github.com/getsops/sops/releases/download/$SOPS_VERSION"
+    fetch sops "$base/sops-$SOPS_VERSION.$OS.$ARCH" "$base/sops-$SOPS_VERSION.checksums.txt" "sops-$SOPS_VERSION.$OS.$ARCH"
+  fi
+  command -v age-keygen >/dev/null 2>&1 || need age-keygen "Install it with 'brew install age' or 'sudo apt install age'."
+}
+
+get_k3d() {
+  if ! command -v k3d >/dev/null 2>&1; then
+    platform; mkdir -p "$BIN"
+    base="https://github.com/k3d-io/k3d/releases/download/$K3D_VERSION"
+    fetch k3d "$base/k3d-$OS-$ARCH" "$base/checksums.txt" "k3d-$OS-$ARCH"
+  fi
+}
+
+# --- secrets ------------------------------------------------------------------
+
+random() { LC_ALL=C tr -dc 'a-zA-Z0-9' </dev/urandom 2>/dev/null | head -c 32 || true; }
+
+# Fills in a secret.example.yaml: <generate> becomes a new password, <same> repeats it,
+# <ask> asks you. With "quiet", <ask> values are left as "not-set".
+fill_secret() {
+  file=$1; mode=${2:-ask}; last=""
+  while IFS= read -r line <&3 || [ -n "$line" ]; do
+    case "$line" in
+      *": <generate>"*) last=$(random); printf '%s: %s\n' "${line%%:*}" "$last" ;;
+      *": <same>"*) printf '%s: %s\n' "${line%%:*}" "$last" ;;
+      *": <ask>"*)
+        value=""
+        if [ "$mode" = ask ]; then printf '%s: ' "${line#*<ask> }" >&2; read -r value || true; fi
+        printf '%s: "%s"\n' "${line%%:*}" "$(printf '%s' "${value:-not-set}" | sed 's/[\\"]/\\&/g')" ;;
+      *) printf '%s\n' "$line" ;;
+    esac
+  done 3<"$file"
+}
+
+secret_files() { ls apps/*/secret.example.yaml platform/*/secret.example.yaml; }
+
+cmd_init() {
+  get_secret_tools
+  if [ ! -f "$KEY_FILE" ]; then
+    mkdir -p "$(dirname "$KEY_FILE")"
+    # The classic key type also works with the older age that Debian ships.
+    (umask 077; age-keygen -pq=false -o "$KEY_FILE" 2>/dev/null || age-keygen -o "$KEY_FILE" 2>/dev/null)
+    say "made your key: $KEY_FILE"
+    NEW_KEY=1
+  fi
+  public=$(age-keygen -y "$KEY_FILE")
+  if [ -f .sops.yaml ] && ! grep -q "$public" .sops.yaml; then
+    [ "${1:-}" = --replace ] || die "the secrets in this repo belong to another key.
+      Is that your own key from another computer? Copy it to $KEY_FILE
+      Did you copy this repo from someone else? Run: ./homelab init --replace"
+    rm -f clusters/server/secrets/*.sops.yaml
+  fi
+  printf '# Which key may open the files in clusters/server/secrets.\ncreation_rules:\n  - path_regex: clusters/server/secrets/.*\\.sops\\.yaml$\n    encrypted_regex: ^(data|stringData)$\n    age: %s\n' "$public" >.sops.yaml
+
+  dir=clusters/server/secrets
+  for example in $(secret_files); do
+    name=$(basename "$(dirname "$example")")
+    [ -f "$dir/$name.sops.yaml" ] && continue
+    fill_secret "$example" | sops encrypt --filename-override "$dir/$name.sops.yaml" /dev/stdin >"$dir/.tmp"
+    mv "$dir/.tmp" "$dir/$name.sops.yaml"
+    say "encrypted $dir/$name.sops.yaml"
+  done
+  {
+    sed -n '1,/^kind:/p' "$dir/kustomization.yaml"; echo "resources:"
+    for f in "$dir"/*.sops.yaml; do echo "  - $(basename "$f")"; done
+  } >"$dir/.tmp" && mv "$dir/.tmp" "$dir/kustomization.yaml"
+  [ -z "${NEW_KEY:-}" ] || say "save a copy of $KEY_FILE in your password manager NOW. Without it, secrets and backups are lost."
+  say "next: git add .sops.yaml clusters && git commit -m 'Add my secrets' && git push"
+}
+
+sops_file() {
+  f="clusters/server/secrets/$1.sops.yaml"
+  [ -f "$f" ] || die "no secrets for '$1'. There are: $(cd clusters/server/secrets && ls ./*.sops.yaml 2>/dev/null | sed 's/^..//; s/\.sops\.yaml//' | tr '\n' ' ')"
+  echo "$f"
+}
+cmd_secret()   { get_secret_tools; f=$(sops_file "${1:?which app?}"); SOPS_AGE_KEY_FILE="$KEY_FILE" sops edit "$f"; say "commit and push to apply it, then restart the app"; }
+cmd_password() {
+  pick_cluster
+  if [ -n "${PRACTICE:-}" ]; then
+    f=$(ls "apps/${1:?which app?}/secret.example.yaml" "platform/$1/secret.example.yaml" 2>/dev/null | head -1 || true)
+    [ -n "$f" ] || die "'$1' has no secrets"
+    k -n "$(sed -n 's/^  namespace: //p' "$f")" get secret "$(sed -n 's/^  name: //p' "$f")" -o go-template='{{range $k, $v := .data}}{{$k}}: {{$v | base64decode}}{{"\n"}}{{end}}'
+  else
+    get_secret_tools; f=$(sops_file "${1:?which app?}"); SOPS_AGE_KEY_FILE="$KEY_FILE" sops decrypt "$f" | sed -n '/^stringData:/,$p' | sed 1d
+  fi
+}
+
+# --- connecting a cluster to git ----------------------------------------------
+
+repo_url() {
+  url=${REPO_URL:-$(git remote get-url origin)}
+  case "$url" in git@*:*) url="https://$(printf '%s' "${url#git@}" | sed 's#:#/#')" ;; esac
+  echo "${url%.git}"
+}
+
+connect_flux() {   # connect_flux server|practice
+  cluster=$1 url=$(repo_url) branch=${REPO_BRANCH:-$(git rev-parse --abbrev-ref HEAD)}
+  [ -n "$(git ls-remote --heads "$url" "$branch" 2>/dev/null)" ] ||
+    die "$url has no branch '$branch' that everyone can read. Push it first, and keep the repo public."
+  say "following $url, branch $branch"
+  k create namespace flux-system --dry-run=client -o yaml | k apply -f - >/dev/null
+  k -n flux-system create configmap source --dry-run=client -o yaml \
+    --from-literal=REPO_URL="$url" --from-literal=REPO_BRANCH="$branch" --from-literal=CLUSTER="$cluster" | k apply -f - >/dev/null
+
+  render_flux() {
+    sed -e "s#\${REPO_URL}#$url#g" -e "s#\${REPO_BRANCH}#$branch#g" -e "s#\${CLUSTER}#$cluster#g" \
+        -e "s#\${DOMAIN}#$(setting "$cluster" DOMAIN)#g" platform/core/flux.yaml
+  }
+  say "installing Flux"
+  # The file holds the installer first and the FluxInstance last. The second needs the first.
+  render_flux | awk '/^kind: FluxInstance/ {exit} {print}' | sed '$d' | sed '$d' | k apply -f - >/dev/null
+  i=0; until k get crd fluxinstances.fluxcd.controlplane.io >/dev/null 2>&1; do
+    i=$((i + 1)); [ $i -lt 100 ] || die "Flux did not install. Look at: kubectl -n kube-system get pods"; sleep 3; done
+  k wait --for=condition=Established crd/fluxinstances.fluxcd.controlplane.io --timeout=60s >/dev/null
+  render_flux | k apply -f - >/dev/null
+  k -n flux-system wait fluxinstance/flux --for=condition=Ready --timeout=10m >/dev/null
+  say "Flux is running. From here on, git decides what runs."
+}
+
+wait_for_layers() {
+  say "waiting for the cluster to match git. The first time takes a few minutes"
+  i=0; until k -n flux-system get kustomization apps >/dev/null 2>&1; do i=$((i + 1)); [ $i -lt 60 ] || break; sleep 3; done
+  k -n flux-system wait kustomization/core kustomization/gateway kustomization/apps --for=condition=Ready --timeout=15m >/dev/null ||
+    die "something is not ready yet. See: ./homelab status"
+  k -n apps wait helmrelease --all --for=condition=Ready --timeout=20m >/dev/null || say "some apps are still starting. See: ./homelab status"
+}
+
+cmd_up() {
+  [ "$(uname -s)" = Linux ] || die "'up' is for the Linux server. On this computer, use: ./homelab practice up"
+  [ -f "$KEY_FILE" ] || die "no key at $KEY_FILE. Run ./homelab init, or copy your key here from your other computer."
+  http=$(setting server HTTP_PORT) https=$(setting server HTTPS_PORT)
+  if command -v k3s >/dev/null 2>&1; then
+    as_root grep -qs './homelab up' /etc/rancher/k3s/config.yaml ||
+      die "this server already has a k3s that ./homelab did not install. See 'Before you start' in docs/move-from-docker.md"
+  else
+    for port in "$http" "$https"; do
+      if [ -n "$(as_root ss -Hltn "sport = :$port" 2>/dev/null)" ]; then
+        die "port $port is in use, probably by Docker. Stop that program, or set HTTP_PORT and HTTPS_PORT
+      in clusters/server/settings.yaml to 8080 and 8443 for now (see docs/move-from-docker.md)"
+      fi
+    done
+  fi
+  if [ "$(k3s --version 2>/dev/null | awk 'NR==1 {print $3}')" != "$K3S_VERSION" ]; then
+    say "installing Kubernetes (k3s $K3S_VERSION)"
+    as_root mkdir -p /etc/rancher/k3s
+    as_root cp platform/k3s.yaml /etc/rancher/k3s/config.yaml
+    curl -fsSL "https://raw.githubusercontent.com/k3s-io/k3s/$K3S_VERSION/install.sh" -o /tmp/install-k3s.sh
+    as_root env INSTALL_K3S_VERSION="$K3S_VERSION" sh /tmp/install-k3s.sh
+  fi
+  unset KUBECONFIG PRACTICE
+  i=0; until [ -n "$(k get nodes 2>/dev/null | grep ' Ready')" ]; do i=$((i + 1)); [ $i -lt 60 ] || die "Kubernetes did not start. Look at: sudo journalctl -u k3s"; sleep 3; done
+  k create namespace flux-system --dry-run=client -o yaml | k apply -f - >/dev/null
+  k -n flux-system create secret generic sops-age --dry-run=client -o yaml --from-file=age.agekey=/dev/stdin <"$KEY_FILE" | k apply -f - >/dev/null
+  connect_flux server
+  wait_for_layers
+  cmd_status
+}
+
+# --- practice cluster ---------------------------------------------------------
+
+cmd_practice() {
+  case "${1:-}" in
+    up)
+      need docker "Install Docker Desktop or OrbStack, or on Linux Docker Engine, and start it."
+      docker info >/dev/null 2>&1 || die "Docker is not running."
+      get_k3d
+      PRACTICE=1
+      if ! k3d cluster get homelab >/dev/null 2>&1; then
+        say "starting a practice cluster"
+        # shellcheck disable=SC2086
+        k3d cluster create homelab --image "rancher/k3s:$(echo "$K3S_VERSION" | tr + -)" \
+          --k3s-arg "--default-local-storage-path=/srv/homelab@server:0" ${K3D_EXTRA:-} \
+          --api-port 127.0.0.1:6550 --no-lb --port "127.0.0.1:80:80@server:0:direct" --port "127.0.0.1:443:443@server:0:direct" --wait >/dev/null ||
+          die "k3d could not start. If ports 80 or 443 are in use, stop the program that uses them."
+      fi
+      k create namespace flux-system --dry-run=client -o yaml | k apply -f - >/dev/null
+      k get secret -n flux-system sops-age >/dev/null 2>&1 || k -n flux-system create secret generic sops-age >/dev/null
+      for example in $(secret_files); do   # throwaway passwords, only in this cluster
+        ns=$(sed -n 's/^  namespace: //p' "$example"); name=$(sed -n 's/^  name: //p' "$example")
+        k create namespace "$ns" --dry-run=client -o yaml | k apply -f - >/dev/null 2>&1
+        k -n "$ns" get secret "$name" >/dev/null 2>&1 || fill_secret "$example" quiet | k apply -f - >/dev/null
+      done
+      connect_flux practice
+      wait_for_layers
+      cmd_status
+      say "open https://home.localhost in Chrome or Firefox and accept the warning (the certificate is home made)"
+      ;;
+    down) get_k3d; k3d cluster delete homelab ;;
+    *) usage; exit 2 ;;
+  esac
+}
+
+# Prints everything one app needs, as Flux would build it for a cluster.
+render_app() {   # render_app APP server|practice
+  tmp=$(mktemp -d "$PWD/.try.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
+  printf 'apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\ncomponents: [../apps/defaults]\nresources: [../apps/%s]\n' "$1" >"$tmp/kustomization.yaml"
+  subs=""
+  for key in $(sed -n 's/^  \([A-Z_]*\): .*/\1/p' "clusters/$2/settings.yaml"); do subs="$subs;s#\${$key}#$(setting "$2" "$key")#g"; done
+  tar -cf - -C "$PWD" "$(basename "$tmp")" apps | build_stdin "$(basename "$tmp")" | sed "${subs#;}"
+  rm -rf "$tmp"; trap - EXIT
+}
+# kubectl may live inside a container, so hand it the files instead of a path.
+build_stdin() {
+  if [ -n "${PRACTICE:-}" ] && ! command -v kubectl >/dev/null 2>&1; then
+    docker exec -i k3d-homelab-server-0 sh -c "rm -rf /tmp/try && mkdir /tmp/try && tar -xf - -C /tmp/try && kubectl kustomize /tmp/try/$1"
+  else cat >/dev/null; if command -v kubectl >/dev/null 2>&1; then kubectl kustomize "$PWD/$1"; else k3s kubectl kustomize "$PWD/$1"; fi; fi
+}
+
+cmd_try() {
+  [ -f "apps/${1:?which app?}/app.yaml" ] || die "there is no apps/$1"
+  PRACTICE=1; k get nodes >/dev/null 2>&1 || die "start the practice cluster first: ./homelab practice up"
+  render_app "$1" practice | k apply -f -
+  say "waiting for $1. The first start downloads the image, which can take a while"
+  name=$(sed -n '/^kind: HelmRelease/,/^  name:/ s/^  name: //p' "apps/$1/app.yaml" | head -1)
+  k -n apps wait "helmrelease/$name" --for=condition=Ready --timeout=40m || { cmd_status; die "$1 did not become healthy"; }
+  k get httproute -A --no-headers -o custom-columns=H:.spec.hostnames[0] | grep -v '<none>' | sort -u | sed 's#^#    https://#'
+}
+
+# --- every day ----------------------------------------------------------------
+
+cmd_status() {
+  pick_cluster
+  echo; echo "LAYERS"
+  k -n flux-system get kustomizations -o custom-columns='NAME:.metadata.name,OK:.status.conditions[?(@.type=="Ready")].status,GIT COMMIT:.status.lastAppliedRevision'
+  echo; echo "APPS"
+  k get helmreleases -A -o custom-columns='NAME:.metadata.name,OK:.status.conditions[?(@.type=="Ready")].status,MESSAGE:.status.conditions[?(@.type=="Ready")].message' | cut -c1-150
+  echo; echo "ADDRESSES"
+  k get httproutes -A --no-headers -o custom-columns='H:.spec.hostnames[0]' | grep -v '<none>' | sort | sed 's#^#https://#'
+  bad=$(k get pods -A --no-headers | awk '$4 != "Running" && $4 != "Completed"')
+  [ -z "$bad" ] || { echo; echo "PODS THAT NEED A LOOK"; echo "$bad"; }
+}
+
+cmd_sync() {
+  pick_cluster; now=$(date +%s)
+  k -n flux-system annotate --overwrite gitrepository/flux-system "reconcile.fluxcd.io/requestedAt=$now" >/dev/null
+  i=0; until [ "$(k -n flux-system get gitrepository flux-system -o jsonpath='{.status.lastHandledReconcileAt}')" = "$now" ]; do
+    i=$((i + 1)); [ $i -lt 30 ] || die "the cluster could not read git. See: ./homelab status"; sleep 1; done
+  k -n flux-system annotate --overwrite kustomization --all "reconcile.fluxcd.io/requestedAt=$now" >/dev/null
+  say "the cluster is applying commit $(k -n flux-system get gitrepository flux-system -o jsonpath='{.status.artifact.revision}' | sed 's/.*sha1://' | cut -c1-7). See: ./homelab status"
+}
+
+# After a failed update was rolled back, Flux waits for a new commit. This asks for one more try.
+cmd_retry() {
+  pick_cluster; now=$(date +%s)
+  k -n apps annotate --overwrite "helmrelease/${1:?which app?}" "reconcile.fluxcd.io/requestedAt=$now" "reconcile.fluxcd.io/resetAt=$now" >/dev/null
+  say "trying $1 again. See: ./homelab status"
+}
+
+cmd_new() {
+  [ $# -ge 3 ] || die "usage: ./homelab new NAME IMAGE PORT [FOLDER]"
+  name=$1 image=$2 port=$3 folder=${4:-}
+  case "$name" in *[!a-z0-9-]*|-*|*-|"") die "use only small letters, numbers and dashes in the name" ;; esac
+  case "${image##*/}" in *:latest) die "pick a real version instead of :latest, or a bad update cannot be undone" ;; *:*) ;; *) die "add a version to the image, like $image:1.2.3" ;; esac
+  [ ! -e "apps/$name" ] || die "apps/$name exists already"
+  mkdir "apps/$name"
+  {
+    printf 'apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: %s\n  namespace: apps\nspec:\n  timeout: 10m\n  values:\n    image: %s\n    port: %s\n' "$name" "$image" "$port"
+    [ -z "$folder" ] || printf '    storage:\n      data: { path: %s, size: 5Gi }\n' "$folder"
+  } >"apps/$name/app.yaml"
+  printf 'apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n  - app.yaml\n' >"apps/$name/kustomization.yaml"
+  echo "  - ../../../apps/$name" >>clusters/server/apps/kustomization.yaml
+  say "made apps/$name/app.yaml and switched it on"
+  say "try it: ./homelab try $name     ship it: git add . && git commit -m 'Add $name' && git push"
+}
+
+# --- data ---------------------------------------------------------------------
+
+# Starts the backup job with other arguments, and shows its output.
+run_backup_job() {
+  pick_cluster
+  job="$1-$(date +%s)"
+  k -n backup create job "$job" --from=cronjob/backup --dry-run=client -o yaml |
+    k set env --local -f - -o yaml "BACKUP_COMMAND=$*" | k apply -f - >/dev/null
+  i=0; until k -n backup logs "job/$job" >/dev/null 2>&1; do i=$((i + 1)); [ $i -lt 100 ] || die "the backup job did not start"; sleep 2; done
+  k -n backup logs -f "job/$job"
+  k -n backup wait "job/$job" --for=condition=Complete --timeout=60s >/dev/null 2>&1 || die "that did not work. See the lines above."
+}
+cmd_backup()  { if [ -n "${1:-}" ]; then run_backup_job backup "$1"; else run_backup_job nightly; fi; }
+cmd_backups() { run_backup_job list ${1:+"$1"}; }
+cmd_restore() {
+  : "${1:?which app?}"
+  printf 'This replaces the data of %s with backup %s. Type the app name to go on: ' "$1" "${2:-latest}"
+  read -r answer; [ "$answer" = "$1" ] || die "nothing changed"
+  run_backup_job restore "$1" "${2:-latest}"
+}
+
+cmd_import() {
+  [ $# -eq 3 ] || die "usage: ./homelab import APP FOLDER FROM   (FROM is a Docker volume or a folder)"
+  app=$1 vol=$2 from=$3
+  [ -e /etc/rancher/k3s/k3s.yaml ] || die "run this on the server"
+  unset KUBECONFIG PRACTICE
+  case "$from" in
+    /*) src=$from ;;
+    *) src=$(as_root docker volume inspect -f '{{.Mountpoint}}' "$from") || die "no Docker volume called $from"
+       running=$(as_root docker ps -q --filter "volume=$from")
+       [ -z "$running" ] || die "Docker still uses $from. Stop that app first: docker compose stop $app" ;;
+  esac
+  as_root test -d "$src" || die "$src is not a folder"
+  dst=$(k get pv -o jsonpath="{range .items[?(@.spec.claimRef.name==\"$app-$vol\")]}{.status.phase} {.spec.local.path}{.spec.hostPath.path}{\"\\n\"}{end}" | awk '$1 == "Bound" {print $2}')
+  [ -n "$dst" ] || die "the cluster has no folder '$vol' for $app. Switch the app on first and let it start once."
+  say "stopping $app"
+  k -n apps scale deploy "$app" --replicas=0 >/dev/null
+  k -n apps wait --for=delete pod -l "homelab/app=$app" --timeout=10m >/dev/null 2>&1 || true
+  say "copying $src to $dst"
+  as_root mkdir -p "$dst"
+  as_root find "$dst" -mindepth 1 -delete
+  as_root cp -a "$src/." "$dst/"
+  uid=$(k -n apps get deploy "$app" -o jsonpath='{.spec.template.spec.containers[0].securityContext.runAsUser}')
+  [ -z "$uid" ] || as_root chown -R "$uid:$uid" "$dst"
+  say "done. The Docker copy is untouched. Import the app's other folders, then start it:"
+  echo "    sudo k3s kubectl -n apps scale deploy $app --replicas=1"
+}
+
+# --- check --------------------------------------------------------------------
+
+cmd_check() { exec test/check.sh; }
+
+command=${1:-help}; [ $# -eq 0 ] || shift
+case "$command" in
+  init|up|practice|try|status|sync|retry|new|secret|password|backup|backups|restore|import|check) "cmd_$command" "$@" ;;
+  help|-h|--help) usage ;;
+  *) usage; exit 2 ;;
+esac

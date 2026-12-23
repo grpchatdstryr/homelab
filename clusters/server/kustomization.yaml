@@ -1,0 +1,12 @@
+# The starting point for the "server" cluster. Flux reads this file first.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - settings.yaml
+  - ../../platform/layers
+patches:
+  - target: { kind: Kustomization, name: apps }
+    patch: |
+      - op: replace
+        path: /spec/path
+        value: ./clusters/server/apps

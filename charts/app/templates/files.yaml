@@ -1,0 +1,11 @@
+{{- if .Values.files }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-files
+  labels: {{- include "app.labels" . | nindent 4 }}
+data:
+  {{- range $path, $content := .Values.files }}
+  {{ base $path }}: {{ $content | quote }}
+  {{- end }}
+{{- end }}

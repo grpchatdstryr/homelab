@@ -1,0 +1,46 @@
+{{- if include "app.hasBackup" . }}
+# Runs before every update of an app that keeps data:
+#   1. downloads the new image while the old version is still running
+#   2. stops the app, backs up its data, starts the old version again
+# If either step fails, the update stops here and the old version stays.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: before-update-{{ .Release.Name }}
+  namespace: backup
+  annotations:
+    helm.sh/hook: pre-upgrade
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 3600
+  template:
+    spec:
+      restartPolicy: Never
+      serviceAccountName: backup
+      containers:
+        - name: backup
+          image: {{ .Values.backupImage }}
+          command: [sh, /scripts/backup.sh, backup, {{ .Release.Name }}]
+          envFrom:
+            - secretRef: { name: restic }
+            - configMapRef: { name: backup-settings }
+          volumeMounts:
+            - { name: scripts, mountPath: /scripts }
+            - { name: kubectl, mountPath: /kubectl }
+            - { name: data, mountPath: /data }
+            - { name: backup, mountPath: /backup }
+            - { name: new-image, mountPath: /new-image, readOnly: true }
+            {{- range $name, $_ := .Values.sidecars }}
+            - { name: new-image-{{ $name }}, mountPath: /new-image-{{ $name }}, readOnly: true }
+            {{- end }}
+      volumes:
+        - { name: scripts, configMap: { name: backup-scripts } }
+        - { name: kubectl, image: { reference: {{ .Values.kubectlImage }} } }
+        - { name: data, hostPath: { path: /srv/homelab } }
+        - { name: backup, hostPath: { path: {{ .Values.backupPath }}, type: DirectoryOrCreate } }
+        - { name: new-image, image: { reference: {{ .Values.image }} } }
+        {{- range $name, $s := .Values.sidecars }}
+        - { name: new-image-{{ $name }}, image: { reference: {{ $s.image }} } }
+        {{- end }}
+{{- end }}

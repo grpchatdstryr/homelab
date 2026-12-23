@@ -1,0 +1,21 @@
+# Traefik is the front door. k3s ships it and updates it; this only changes its settings.
+apiVersion: helm.cattle.io/v1
+kind: HelmChartConfig
+metadata:
+  name: traefik
+  namespace: kube-system
+spec:
+  valuesContent: |
+    providers:
+      kubernetesGateway:
+        enabled: true
+    gateway:
+      enabled: false   # ours is in platform/gateway
+    ports:
+      web:
+        exposedPort: ${HTTP_PORT}
+      websecure:
+        exposedPort: ${HTTPS_PORT}
+    service:
+      spec:
+        externalTrafficPolicy: Local   # apps see the real address of each visitor

@@ -1,0 +1,36 @@
+# Git hosting. By far the heaviest app: plan for 4 to 6 GB of memory.
+# GitLab must be updated in steps. Read "GitLab" in docs/updates.md before you merge an update.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: gitlab
+  namespace: apps
+spec:
+  timeout: 40m
+  values:
+    image: gitlab/gitlab-ce:19.7.0-ce.0
+    port: 80
+    health: /-/health
+    memory: 4Gi
+    memoryLimit: 8Gi
+    shm: 256Mi
+    startSeconds: 1500
+    stopSeconds: 180
+    env:
+      GITLAB_OMNIBUS_CONFIG: |
+        external_url 'https://gitlab.${DOMAIN}'
+        nginx['listen_port'] = 80
+        nginx['listen_https'] = false
+        letsencrypt['enable'] = false
+        gitlab_rails['gitlab_shell_ssh_port'] = 2424
+        gitlab_rails['monitoring_whitelist'] = ['127.0.0.0/8', '10.42.0.0/16']
+        # Smaller settings for one small server
+        puma['worker_processes'] = 0
+        sidekiq['concurrency'] = 10
+        prometheus_monitoring['enable'] = false
+    lanPorts:
+      - { name: ssh, port: 2424, targetPort: 22 }
+    storage:
+      config: { path: /etc/gitlab, size: 1Gi }
+      data: { path: /var/opt/gitlab, size: 50Gi }
+      logs: { path: /var/log/gitlab, size: 5Gi, backup: false }

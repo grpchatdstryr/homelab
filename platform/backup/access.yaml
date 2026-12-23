@@ -1,0 +1,29 @@
+# What the backup job may do: see the list of data folders, and stop and start apps.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: backup
+  namespace: backup
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: homelab-backup
+rules:
+  - apiGroups: [""]
+    resources: [persistentvolumeclaims, pods]
+    verbs: [get, list, watch]
+  - apiGroups: [apps]
+    resources: [deployments]
+    verbs: [get, list, watch]
+  - apiGroups: [apps]
+    resources: [deployments/scale]
+    verbs: [get, update, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: homelab-backup
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: homelab-backup }
+subjects:
+  - { kind: ServiceAccount, name: backup, namespace: backup }

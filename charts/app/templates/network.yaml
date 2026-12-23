@@ -1,0 +1,77 @@
+{{- $v := .Values }}
+{{- if $v.port }}
+# A Service gives the app one steady name inside the cluster: http://<app>.apps
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}
+  labels: {{- include "app.labels" . | nindent 4 }}
+spec:
+  selector:
+    homelab/app: {{ .Release.Name }}
+  ports:
+    - { name: web, port: 80, targetPort: {{ $v.port }} }
+---
+# An HTTPRoute tells the front door (the Gateway) which address belongs to this app.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ .Release.Name }}
+  labels: {{- include "app.labels" . | nindent 4 }}
+  {{- if $v.homepage.enabled }}
+  annotations:
+    gethomepage.dev/enabled: "true"
+    gethomepage.dev/name: {{ $v.homepage.name | default (.Release.Name | replace "-" " " | title) | quote }}
+    gethomepage.dev/group: {{ $v.homepage.group | quote }}
+    gethomepage.dev/icon: {{ $v.homepage.icon | default (printf "%s.png" .Release.Name) | quote }}
+    gethomepage.dev/description: {{ $v.homepage.description | quote }}
+    gethomepage.dev/pod-selector: homelab/app={{ .Release.Name }}
+  {{- end }}
+spec:
+  parentRefs:
+    - { name: homelab, namespace: gateway, sectionName: https }
+  hostnames:
+    - {{ $v.host | default .Release.Name }}.{{ $v.domain }}
+  rules:
+    - backendRefs:
+        - { name: {{ .Release.Name }}, port: 80 }
+{{- end }}
+{{- if $v.lanPorts }}
+---
+# Opens non-web ports, such as DNS or SSH, on the server itself.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-lan
+  labels: {{- include "app.labels" . | nindent 4 }}
+spec:
+  type: LoadBalancer
+  externalTrafficPolicy: Local  # the app sees the real address of each device
+  selector:
+    homelab/app: {{ .Release.Name }}
+  ports: {{- toYaml $v.lanPorts | nindent 4 }}
+{{- end }}
+---
+# Firewall: only the front door, monitoring and the namespaces listed in allowFrom
+# can reach the app's web port. Other apps cannot.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}
+  labels: {{- include "app.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      homelab/app: {{ .Release.Name }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        {{- range concat (list "kube-system" "monitoring") $v.allowFrom }}
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ . }} } }
+        {{- end }}
+    {{- with $v.lanPorts }}
+    - ports:
+        {{- range . }}
+        - { port: {{ .targetPort | default .port }}, protocol: {{ .protocol | default "TCP" }} }
+        {{- end }}
+    {{- end }}

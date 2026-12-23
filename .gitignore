@@ -1,0 +1,9 @@
+# Tools that ./homelab downloads
+/.bin/
+/.try.*
+
+# Never commit a key or an unencrypted secret
+*.agekey
+age.key
+**/secret.yaml
+clusters/server/secrets/.tmp

@@ -1,0 +1,39 @@
+# Added to every app that uses the small chart, so an app file only says what is special about it.
+# Apps that bring their own chart carry the label "chart: own" and are left alone.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+patches:
+  - target:
+      kind: HelmRelease
+      labelSelector: chart!=own
+    patch: |
+      apiVersion: helm.toolkit.fluxcd.io/v2
+      kind: HelmRelease
+      metadata:
+        name: any
+      spec:
+        chartRef: { kind: HelmChart, name: app, namespace: flux-system }
+        # Undo changes that were made by hand. Backups stop and start apps, so leave that number alone.
+        driftDetection:
+          mode: enabled
+          ignore:
+            - paths: [/spec/replicas]
+              target: { kind: Deployment }
+        values:
+          domain: ${DOMAIN}
+          tz: ${TZ}
+          backupPath: ${BACKUP_PATH}
+  - target:
+      kind: HelmRelease
+    patch: |
+      apiVersion: helm.toolkit.fluxcd.io/v2
+      kind: HelmRelease
+      metadata:
+        name: any
+      spec:
+        interval: 1h
+        install:
+          remediation: { retries: 2 }
+        # One try. If the new version is not healthy in time, go back to the old one and stop.
+        upgrade:
+          remediation: { retries: 0, remediateLastFailure: true, strategy: rollback }

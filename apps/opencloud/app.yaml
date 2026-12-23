@@ -1,0 +1,23 @@
+# Files, like a private Dropbox.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: opencloud
+  namespace: apps
+spec:
+  timeout: 10m
+  values:
+    image: opencloudeu/opencloud:9.1.2
+    port: 9200
+    user: 1000
+    memory: 512Mi
+    secret: opencloud
+    command: [sh, -c, "opencloud init || true; exec opencloud server"]   # init only works the first time
+    env:
+      OC_URL: https://opencloud.${DOMAIN}
+      PROXY_HTTP_ADDR: 0.0.0.0:9200
+      PROXY_TLS: "false"      # the front door does HTTPS
+      OC_INSECURE: "true"     # accept a self-signed front door
+    storage:
+      config: { path: /etc/opencloud, size: 1Gi }
+      data: { path: /var/lib/opencloud, size: 100Gi }

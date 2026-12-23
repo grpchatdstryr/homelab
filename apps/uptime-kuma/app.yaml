@@ -1,0 +1,15 @@
+# Watches your services and tells you when one is down.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: uptime-kuma
+  namespace: apps
+spec:
+  timeout: 10m
+  values:
+    image: louislam/uptime-kuma:1.23.17
+    port: 3001
+    host: status
+    memory: 150Mi
+    storage:
+      data: { path: /app/data, size: 5Gi }

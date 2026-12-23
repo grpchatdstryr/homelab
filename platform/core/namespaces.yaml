@@ -1,0 +1,28 @@
+# Your apps live here. "baseline" blocks pods that ask for control of the server.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: apps
+  labels:
+    pod-security.kubernetes.io/enforce: baseline
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: gateway
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: cert-manager
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: monitoring
+---
+# Backups must read every app's folder on the server, so they get their own namespace.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: backup

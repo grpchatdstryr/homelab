@@ -1,0 +1,10 @@
+# Lets apps reach each other at the same addresses you use, for example so that
+# Uptime Kuma can watch https://grafana.${DOMAIN}. k3s adds this to the cluster's DNS.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: coredns-custom
+  namespace: kube-system
+data:
+  homelab.override: |
+    rewrite name regex (.+)\.${DOMAIN} traefik.kube-system.svc.cluster.local answer auto

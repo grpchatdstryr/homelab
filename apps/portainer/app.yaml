@@ -1,0 +1,19 @@
+# A web page to look around the cluster. Look here, but change things in git: Flux undoes
+# changes that were made by hand.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: portainer
+  namespace: apps
+spec:
+  timeout: 5m
+  values:
+    image: portainer/portainer-ce:2.45.6
+    port: 9000
+    memory: 128Mi
+    user: 1000
+    serviceAccount: portainer
+    args: [--http-enabled]
+    homepage: { group: Cluster }
+    storage:
+      data: { path: /data, size: 1Gi }

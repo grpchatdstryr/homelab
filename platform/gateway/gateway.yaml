@@ -1,0 +1,40 @@
+# The front door: one address for all apps, HTTPS only.
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: homelab
+  namespace: gateway
+spec:
+  gatewayClassName: traefik
+  listeners:
+    # 8000 and 8443 are Traefik's ports inside the cluster. The ports that you type in
+    # a browser are HTTP_PORT and HTTPS_PORT in settings.yaml.
+    - name: http
+      protocol: HTTP
+      port: 8000
+    - name: https
+      protocol: HTTPS
+      port: 8443
+      hostname: "*.${DOMAIN}"
+      tls:
+        certificateRefs:
+          - name: wildcard-tls
+      allowedRoutes:
+        namespaces: { from: All }
+---
+# Sends http:// visitors to https://
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: redirect-to-https
+  namespace: gateway
+spec:
+  parentRefs:
+    - { name: homelab, sectionName: http }
+  rules:
+    - filters:
+        - type: RequestRedirect
+          requestRedirect:
+            scheme: https
+            port: ${HTTPS_PORT}
+            statusCode: 301

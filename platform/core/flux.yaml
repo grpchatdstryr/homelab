@@ -1,0 +1,65 @@
+# Flux keeps itself up to date from git too. ./homelab installs it the first time.
+apiVersion: helm.cattle.io/v1
+kind: HelmChart
+metadata:
+  name: flux-operator
+  namespace: kube-system
+spec:
+  chart: oci://ghcr.io/controlplaneio-fluxcd/charts/flux-operator
+  version: 0.65.0
+  targetNamespace: flux-system
+  valuesContent: |
+    web:
+      config:
+        baseURL: https://flux.${DOMAIN}
+        authentication:
+          type: Anonymous   # anyone on your network can look, nobody can change
+          anonymous:
+            username: visitor
+            groups: [flux-visitors]
+      rbac:
+        createRoles: false
+      httpRoute:
+        enabled: true
+        annotations:
+          gethomepage.dev/enabled: "true"
+          gethomepage.dev/name: Flux
+          gethomepage.dev/group: Cluster
+          gethomepage.dev/icon: flux-cd.png
+          gethomepage.dev/description: What is running, and did the last update work
+        parentRefs:
+          - { name: homelab, namespace: gateway, sectionName: https }
+        hostnames:
+          - flux.${DOMAIN}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: flux-visitors
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: view }   # "view" cannot read secrets
+subjects:
+  - { apiGroup: rbac.authorization.k8s.io, kind: Group, name: flux-visitors }
+---
+apiVersion: fluxcd.controlplane.io/v1
+kind: FluxInstance
+metadata:
+  name: flux
+  namespace: flux-system
+spec:
+  distribution:
+    version: 2.10.2
+    registry: ghcr.io/fluxcd
+  components:
+    - source-controller
+    - kustomize-controller
+    - helm-controller
+    - notification-controller
+  cluster:
+    type: kubernetes
+    networkPolicy: true
+  sync:
+    kind: GitRepository
+    url: ${REPO_URL}
+    ref: refs/heads/${REPO_BRANCH}
+    path: clusters/${CLUSTER}
+    interval: 1m

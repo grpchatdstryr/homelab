@@ -1,0 +1,48 @@
+# Photos. Four programs that belong together, so they run in one pod and are
+# backed up, updated and rolled back as one.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: immich
+  namespace: apps
+spec:
+  timeout: 20m
+  values:
+    image: ghcr.io/immich-app/immich-server:v4.0.1
+    port: 2283
+    health: /api/server/ping
+    memory: 1Gi
+    startSeconds: 600
+    secret: immich
+    env:
+      IMMICH_HOST: 0.0.0.0
+      DB_HOSTNAME: 127.0.0.1
+      DB_USERNAME: postgres
+      DB_DATABASE_NAME: immich
+      REDIS_HOSTNAME: 127.0.0.1
+      IMMICH_MACHINE_LEARNING_URL: http://127.0.0.1:3003
+    storage:
+      library: { path: /data, size: 500Gi }
+      database: { size: 20Gi }
+      models: { size: 10Gi, backup: false }
+    sidecars:
+      database:
+        # Same PostgreSQL 14 as homelab-v3, so its data folder can be moved over as it is.
+        image: ghcr.io/immich-app/postgres:14-vectorchord0.4.3-pgvectors0.2.0@sha256:bcf63357191b76a916ae5eb93464d65c07511da41e3bf7a8416db519b40b1c23
+        port: 5432
+        memory: 512Mi
+        shm: 128Mi
+        secret: immich
+        env: { POSTGRES_USER: postgres, POSTGRES_DB: immich, POSTGRES_INITDB_ARGS: --data-checksums }
+        mounts: { database: /var/lib/postgresql/data }
+      redis:
+        image: valkey/valkey:9.2.2
+        port: 6379
+        memory: 64Mi
+        user: 999
+      machine-learning:
+        image: ghcr.io/immich-app/immich-machine-learning:v4.0.1
+        port: 3003
+        memory: 1Gi
+        env: { IMMICH_HOST: 0.0.0.0 }
+        mounts: { models: /cache }

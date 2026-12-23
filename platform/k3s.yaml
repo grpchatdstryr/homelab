@@ -1,0 +1,4 @@
+# Settings for k3s itself. ./homelab up copies this to /etc/rancher/k3s/config.yaml
+secrets-encryption: true                    # passwords are encrypted on the server's disk
+write-kubeconfig-mode: "0600"               # only root can read the key to the cluster
+default-local-storage-path: /srv/homelab    # app data, outside k3s, so that removing k3s keeps it

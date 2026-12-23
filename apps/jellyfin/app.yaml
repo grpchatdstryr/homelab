@@ -1,0 +1,18 @@
+# Films, series and music.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: jellyfin
+  namespace: apps
+spec:
+  timeout: 10m
+  values:
+    image: jellyfin/jellyfin:12.4
+    port: 8096
+    health: /health
+    user: 1000
+    memory: 512Mi
+    storage:
+      config: { path: /config, size: 20Gi }
+      cache: { path: /cache, size: 20Gi, backup: false }
+      media: { path: /media, hostPath: "${MEDIA_PATH}", readOnly: true, size: 1Ti }

@@ -1,0 +1,13 @@
+# App data lives in plain folders on the server:
+#   /srv/homelab/<namespace>/<app>-<name>/data
+# The path depends only on the app's name, so an app that is switched off and on again,
+# or a cluster that is rebuilt on the same disk, finds its old data.
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: homelab
+provisioner: rancher.io/local-path
+reclaimPolicy: Retain   # Kubernetes never deletes the folder. You do that by hand
+volumeBindingMode: WaitForFirstConsumer
+parameters:
+  pathPattern: "{{ .PVC.Namespace }}/{{ .PVC.Name }}/data"

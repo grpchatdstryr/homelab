@@ -1,0 +1,52 @@
+# Every setting an app can use, with its default. An app normally needs only
+# image, port and storage. See docs/add-an-app.md.
+
+image: ""             # required, for example "louislam/uptime-kuma:1.23.17"
+port: 0               # the port the app's web page listens on (0 = no web page)
+host: ""              # name in the address bar. Default: the app's name
+domain: localhost     # filled in from clusters/<name>/settings.yaml
+tz: UTC               # filled in from clusters/<name>/settings.yaml
+
+env: {}               # plain settings:  NAME: value
+secret: ""            # name of a Secret whose keys become environment variables
+command: []
+args: []
+init: ""              # shell script that runs once before the app starts, in the app's image
+
+user: null            # run as this user id with no extra rights. Leave out if the image needs root
+memory: 128Mi         # reserved for the app
+memoryLimit: ""       # the app is restarted if it goes over this. Default: no limit
+shm: ""               # size of /dev/shm, only for apps that ask for it
+
+health: ""            # web path that answers 200 when the app is well. Default: check the port only
+startSeconds: 180     # how long the app may take to start
+stopSeconds: 30       # how long the app may take to stop cleanly
+
+# Folders that must survive restarts and updates.
+#   data: { path: /app/data, size: 5Gi }                    backed up
+#   cache: { path: /cache, size: 5Gi, backup: false }       kept, not backed up
+#   media: { path: /media, hostPath: /srv/media, readOnly: true }   a folder already on the server
+storage: {}
+
+scratch: []           # folders the app must be able to write to, but that may be empty after a restart
+
+files: {}             # small config files kept in git:  /path/in/container: content
+
+lanPorts: []          # ports opened on the server itself, for things that are not web pages
+#   - { name: ssh, port: 2424, targetPort: 22, protocol: TCP }
+
+sidecars: {}          # helper containers in the same pod, such as a database
+serviceAccount: ""    # only for apps that talk to the Kubernetes API
+allowFrom: []         # other namespaces that may connect to this app
+
+homepage:             # the tile on the Homepage dashboard
+  enabled: true
+  name: ""
+  group: Apps
+  icon: ""
+  description: ""
+
+# Used by the backup that runs before every update. Filled in by apps/defaults.
+backupPath: /var/backups/homelab
+backupImage: restic/restic:0.20.0
+kubectlImage: rancher/kubectl:v1.36.2

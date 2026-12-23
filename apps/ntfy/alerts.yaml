@@ -1,0 +1,24 @@
+# Tells your phone when an update went in, failed or was rolled back.
+# In the ntfy app, subscribe to the topic "homelab-alerts".
+apiVersion: notification.toolkit.fluxcd.io/v1beta3
+kind: Provider
+metadata:
+  name: ntfy
+  namespace: flux-system
+spec:
+  type: generic
+  address: http://ntfy.apps/homelab-alerts?template=flux
+---
+apiVersion: notification.toolkit.fluxcd.io/v1beta3
+kind: Alert
+metadata:
+  name: updates
+  namespace: flux-system
+spec:
+  providerRef: { name: ntfy }
+  eventSeverity: info
+  eventSources:
+    - { kind: HelmRelease, name: "*", namespace: apps }
+    - { kind: Kustomization, name: "*", namespace: flux-system }
+  inclusionList:
+    - ".*(succeeded|failed).*"

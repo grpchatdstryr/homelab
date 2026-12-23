@@ -1,0 +1,6 @@
+apiVersion: v2
+name: app
+description: One small chart that every simple app in this repo uses.
+type: application
+# Flux only notices a chart change when this number changes. Bump it with every edit.
+version: 1.0.0

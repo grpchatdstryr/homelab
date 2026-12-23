@@ -1,0 +1,18 @@
+# Keeps a copy of an Obsidian Sync vault on the server. Needs an Obsidian Sync subscription.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: obsidian
+  namespace: apps
+spec:
+  timeout: 10m
+  values:
+    image: ghcr.io/crosbyh/obsidian-headless-sync-docker:v0.0.14
+    secret: obsidian
+    memory: 200Mi
+    env:
+      PUID: 1000
+      PGID: 1000
+    storage:
+      vault: { path: /vault, size: 10Gi }
+      state: { path: /data, size: 1Gi }

@@ -1,0 +1,36 @@
+# Push notifications to your phone. Also sends you the cluster's own alerts (alerts.yaml).
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: ntfy
+  namespace: apps
+spec:
+  timeout: 5m
+  values:
+    image: binwiederhier/ntfy:v2.39.0
+    port: 8080
+    host: notify
+    health: /v1/health
+    user: 1000
+    memory: 64Mi
+    args: [serve]
+    env:
+      NTFY_BASE_URL: https://notify.${DOMAIN}
+      NTFY_LISTEN_HTTP: ":8080"
+      NTFY_CACHE_FILE: /var/lib/ntfy/cache.db
+      NTFY_AUTH_FILE: /var/lib/ntfy/auth.db
+      NTFY_AUTH_DEFAULT_ACCESS: deny-all
+      # The cluster may post to this one topic without a password. Reading it still needs a login.
+      NTFY_AUTH_ACCESS: "everyone:homelab-alerts:write-only"
+      NTFY_ENABLE_LOGIN: "true"
+      NTFY_BEHIND_PROXY: "true"
+      NTFY_ATTACHMENT_CACHE_DIR: /var/lib/ntfy/attachments
+      NTFY_TEMPLATE_DIR: /etc/ntfy/templates
+    allowFrom: [flux-system]
+    storage:
+      data: { path: /var/lib/ntfy, size: 5Gi }
+    files:
+      # Turns a message from Flux into a readable notification.
+      /etc/ntfy/templates/flux.yml: |
+        title: "{{ if eq .severity \"error\" }}FAILED{{ else }}OK{{ end }}: {{ .involvedObject.name }}"
+        message: "{{ trunc 300 .message }}"
